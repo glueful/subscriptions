@@ -92,6 +92,33 @@ final class SubscriptionReconcileTest extends SubscriptionsTestCase
         self::assertSame('past_due', $events[0]['to_status']);
     }
 
+    public function testReconcileDoesNotOverwriteAWriteMadeWhileTheProviderWasAsked(): void
+    {
+        $this->seedSubscription([
+            'tenant_uuid' => 'tenantA',
+            'plan_key' => 'pro',
+            'status' => 'active',
+            'provider_gateway' => 'paystack',
+            'provider_subscription_id' => 'sub_X',
+        ]);
+
+        // While the pull is in flight, a cancellation lands (a webhook, an operator). The
+        // provider's answer predates it, so applying it would put the canceled row back.
+        $puller = function (): array {
+            $this->connection()->table('subscriptions')
+                ->where('tenant_uuid', '=', 'tenantA')
+                ->update(['status' => 'canceled']);
+
+            return ['status' => 'past_due'];
+        };
+
+        $row = $this->service($puller)->reconcile('tenantA');
+
+        self::assertIsArray($row);
+        self::assertSame('canceled', $row['status']);
+        self::assertCount(0, $this->eventsFor('tenantA'), 'a skipped reconcile records no event');
+    }
+
     public function testReconcileEnteringPastDueGrantsDunningGrace(): void
     {
         // Drifting to past_due must grant the SAME dunning grace the webhook

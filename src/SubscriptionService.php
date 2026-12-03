@@ -211,7 +211,7 @@ final class SubscriptionService
             $subject->tenantUuid,
             function () use ($subject, $planUuid, $plan, $planKey): array {
                 db($this->context)->transaction(function () use ($subject, $planUuid, $plan, $planKey): void {
-                    $current = $this->requireCurrentFor($subject);
+                    $current = $this->requireCurrentFor($subject, forUpdate: true);
                     $fromPlan = (string) ($current['plan_key'] ?? '');
 
                     $this->subscriptions->updateBySubject($this->context, $subject, [
@@ -244,7 +244,7 @@ final class SubscriptionService
             $subject->tenantUuid,
             function () use ($subject, $atPeriodEnd): array {
                 db($this->context)->transaction(function () use ($subject, $atPeriodEnd): void {
-                    $current = $this->requireCurrentFor($subject);
+                    $current = $this->requireCurrentFor($subject, forUpdate: true);
                     $fromStatus = (string) ($current['status'] ?? '');
 
                     if ($atPeriodEnd) {
@@ -284,6 +284,12 @@ final class SubscriptionService
      * and recorded as a `reconciled` event (source `reconcile`, NULL logical
      * key -- multiple NULLs are allowed) in ONE transaction.
      *
+     * The provider is asked outside any transaction, so the row can change while
+     * the pull is in flight (a webhook projection, a manual cancel). The write
+     * re-reads the row under a lock and applies the drift only if the row is
+     * still exactly what the drift was computed from; otherwise the newer write
+     * stands and the next reconcile recomputes against it.
+     *
      * @return array<string,mixed>|null
      */
     public function reconcileFor(Subject $subject): ?array
@@ -315,9 +321,14 @@ final class SubscriptionService
         return TenantIntegration::runAsTenantOr(
             $this->context,
             $subject->tenantUuid,
-            function () use ($subject, $changes, $fromStatus, $toStatus, $gateway, $state): ?array {
+            function () use ($subject, $current, $changes, $fromStatus, $toStatus, $gateway, $state): ?array {
                 db($this->context)->transaction(
-                    function () use ($subject, $changes, $fromStatus, $toStatus, $gateway, $state): void {
+                    function () use ($subject, $current, $changes, $fromStatus, $toStatus, $gateway, $state): void {
+                        $locked = $this->subscriptions->findBySubject($this->context, $subject, true);
+                        if ($locked !== $current) {
+                            return; // changed since the provider was asked -- the newer write stands
+                        }
+
                         $this->subscriptions->updateBySubject($this->context, $subject, $changes);
 
                         $this->appendEvent($subject, [
@@ -627,7 +638,8 @@ final class SubscriptionService
         mixed $actor,
         \Throwable $violation
     ): array {
-        $current = $this->subscriptions->findBySubject($this->context, $subject);
+        // Locked: the decision below overwrites this row, so a concurrent writer must wait.
+        $current = $this->subscriptions->findBySubject($this->context, $subject, true);
         if ($current === null) {
             // The unique violation was not the subject unique (e.g. the provider-
             // subscription unique) -- there is no winner row to reconcile against,
@@ -821,10 +833,14 @@ final class SubscriptionService
         return $changes;
     }
 
-    /** @return array<string,mixed> */
-    private function requireCurrentFor(Subject $subject): array
+    /**
+     * @param bool $forUpdate lock the row for the surrounding transaction -- pass it when the
+     *        caller decides on the row and then writes it
+     * @return array<string,mixed>
+     */
+    private function requireCurrentFor(Subject $subject, bool $forUpdate = false): array
     {
-        $row = $this->subscriptions->findBySubject($this->context, $subject);
+        $row = $this->subscriptions->findBySubject($this->context, $subject, $forUpdate);
         if ($row === null) {
             if ($subject->type === SubjectType::TENANT) {
                 throw new \RuntimeException("No subscription for tenant '{$subject->tenantUuid}'.");

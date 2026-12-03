@@ -28,9 +28,9 @@ config. If you skip it, the resolver logs an explicit
 `subscriptions.default_plan_unresolvable` error naming the unresolvable
 `default_plan` and this command.
 
-Requires `glueful/framework ^1.55.0`. (The `Glueful\Entitlements` seam and the
-container-precedence fix this extension relies on shipped in 1.54.0; 1.55.0 is
-required as the security-hardened baseline.)
+Requires `glueful/framework ^1.95.0`. (The `Glueful\Entitlements` seam shipped in
+1.54.0, schema-manifest participation in 1.79.0, and the query builder's row locks,
+which serialise concurrent writers of a subscription row, in 1.95.0.)
 
 ## Two product layers
 
@@ -797,11 +797,17 @@ everywhere a PostgreSQL server isn't configured:
 
 All three must be set (even if `_PASS` is empty) or the test skips itself via
 `markTestSkipped()`. When set, it opens a fresh `Connection` against that
-database, drops and re-creates the extension's tables, runs migrations
-001-006, then proves: a lost race on the SAME plan is idempotent, a lost race
+database, drops and re-creates the extension's tables, runs the migrations,
+then proves: a lost race on the SAME plan is idempotent, a lost race
 on a DIFFERENT plan raises `SubscriptionConflictException`, and -- the reason
 this suite exists -- a write issued in the outer transaction immediately
 after the savepoint-isolated violation still commits.
+
+`tests/Integration/Concurrency/PostgresRowLockRaceTest.php` runs on the same
+variables and proves the row locks hold between two real sessions: while one
+transaction cancels a subscription, a late `subscription.created` projected from a
+second process (a `proc_open` child) waits for it and then leaves the row
+`canceled`, instead of deciding on the stale row and turning it back to `active`.
 
 Point it at any reachable PostgreSQL 13+ database, for example a local one:
 
@@ -813,7 +819,7 @@ psql -c "GRANT ALL ON DATABASE subscriptions_test TO subscriptions_test"
 SUBSCRIPTIONS_TEST_PG_DSN="pgsql:host=127.0.0.1;port=5432;dbname=subscriptions_test" \
 SUBSCRIPTIONS_TEST_PG_USER="subscriptions_test" \
 SUBSCRIPTIONS_TEST_PG_PASS="subscriptions_test" \
-vendor/bin/phpunit --filter PostgresSavepoint
+vendor/bin/phpunit --filter Postgres
 ```
 
 To guarantee the proof actually executed (rather than silently skipped), add
