@@ -351,8 +351,11 @@ final class SubscriptionEventProjector implements SubscriptionEventProjectorInte
             self::MAX_PROVIDER_SUBSCRIPTION_ID
         );
 
+        // Locked: the projection decides on this row (computeChanges()' terminal-cancel guards)
+        // and then writes it, so a concurrent projection for the same subscription must wait
+        // and this one must see what that one committed -- not a snapshot from before it.
         $sub = ($gateway !== '' && $gwSubId !== null)
-            ? $this->subscriptions->findByProviderSubscription($this->context, $gateway, $gwSubId)
+            ? $this->subscriptions->findByProviderSubscription($this->context, $gateway, $gwSubId, true)
             : null;
 
         if ($sub !== null) {
@@ -491,7 +494,9 @@ final class SubscriptionEventProjector implements SubscriptionEventProjectorInte
         array $normalized,
     ): array {
         $tenantUuid = $subject->tenantUuid;
-        $existing = $this->subscriptions->findByTenant($this->context, $tenantUuid);
+        // Locked for the same reason as resolveTarget()'s read: the link decision and the
+        // projection that follows both act on this row.
+        $existing = $this->subscriptions->findByTenant($this->context, $tenantUuid, true);
         if ($existing === null) {
             throw $this->unmapped();
         }

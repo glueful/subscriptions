@@ -4,6 +4,30 @@ All notable changes to `glueful/subscriptions` are documented here.
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-03 — Row locks
+
+### Fixed
+- **Concurrent writers no longer act on a stale subscription row.** Every read that decides a write
+  now locks the row for its transaction (framework row locks): the provider-event projector's
+  target lookup and tenant relink, `changePlanFor()`, `cancelFor()`, and the checkout reservation's
+  lost-race path. On PostgreSQL and MySQL a plain read does not wait for an uncommitted write, so
+  a late `subscription.created` racing a cancellation could decide on the old row and set a
+  canceled subscription back to `active`; a manual plan change or cancel could likewise record the
+  wrong history or drop a concurrent metadata change.
+- **`reconcileFor()` no longer overwrites a newer write.** The provider is asked outside any
+  transaction; the drift is now applied only if the row, re-read under a lock, is unchanged since
+  it was computed. Otherwise the newer write stands, no `reconciled` event is recorded, and the
+  next reconcile recomputes.
+
+### Changed
+- Requires `glueful/framework ^1.95.0` (row locks in the query builder).
+- `SubscriptionRepository::findBySubject()`, `findByTenant()` and `findByProviderSubscription()`
+  take an optional `bool $forUpdate = false`. A subclass overriding one must add the parameter.
+
+### Tests
+- `PostgresRowLockRaceTest` reproduces the cancellation race between two real PostgreSQL sessions
+  (on the existing `SUBSCRIPTIONS_TEST_PG_*` lane); it fails without the locks.
+
 ## [2.4.0] - 2026-09-22
 
 ### Added

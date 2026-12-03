@@ -22,27 +22,37 @@ class SubscriptionRepository
      * membership rows, so an unscoped `WHERE tenant_uuid = ?` would be ambiguous --
      * this delegates to the subject finder instead.
      *
+     * @param bool $forUpdate lock the row until the surrounding transaction ends -- see findBySubject()
      * @return array<string,mixed>|null
      */
-    public function findByTenant(ApplicationContext $context, string $tenantUuid): ?array
+    public function findByTenant(ApplicationContext $context, string $tenantUuid, bool $forUpdate = false): ?array
     {
-        return $this->findBySubject($context, Subject::tenant($tenantUuid));
+        return $this->findBySubject($context, Subject::tenant($tenantUuid), $forUpdate);
     }
 
     /**
      * Subject-aware finder: triple match on (tenant_uuid, subject_type, subject_uuid),
      * which is exactly the `uniq_subscriptions_subject` unique -- at most one row.
      *
+     * Pass `$forUpdate` when the caller decides on the row and then writes it, inside a
+     * transaction: the row is locked until that transaction ends, so a concurrent writer waits
+     * and the decision is made on the row as last committed (PostgreSQL / MySQL; SQLite already
+     * serialises writers on the whole database).
+     *
      * @return array<string,mixed>|null
      */
-    public function findBySubject(ApplicationContext $context, Subject $subject): ?array
+    public function findBySubject(ApplicationContext $context, Subject $subject, bool $forUpdate = false): ?array
     {
-        return db($context)->table('subscriptions')
+        $query = db($context)->table('subscriptions')
             ->where('tenant_uuid', '=', $subject->tenantUuid)
             ->where('subject_type', '=', $subject->type)
             ->where('subject_uuid', '=', $subject->uuid)
-            ->limit(1)
-            ->first();
+            ->limit(1);
+        if ($forUpdate) {
+            $query->lockForUpdate();
+        }
+
+        return $query->first();
     }
 
     /**
@@ -70,17 +80,25 @@ class SubscriptionRepository
             ->get();
     }
 
-    /** @return array<string,mixed>|null */
+    /**
+     * @param bool $forUpdate lock the row until the surrounding transaction ends -- see findBySubject()
+     * @return array<string,mixed>|null
+     */
     public function findByProviderSubscription(
         ApplicationContext $context,
         string $gateway,
         string $providerSubscriptionId,
+        bool $forUpdate = false,
     ): ?array {
-        return db($context)->table('subscriptions')
+        $query = db($context)->table('subscriptions')
             ->where('provider_gateway', '=', $gateway)
             ->where('provider_subscription_id', '=', $providerSubscriptionId)
-            ->limit(1)
-            ->first();
+            ->limit(1);
+        if ($forUpdate) {
+            $query->lockForUpdate();
+        }
+
+        return $query->first();
     }
 
     /** @param array<string,mixed> $data */
