@@ -4,6 +4,12 @@ All notable changes to `glueful/subscriptions` are documented here.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-03 — Operator-billed periods
+
+**Theme: subscriptions paid outside a provider.** A subscription with no payment provider
+behind it now lapses on its own dates, and the operator records a payment with
+`extendPeriodFor()`. The managed plan API can be switched off.
+
 ### Upgrade notes
 - **Subscriptions with no payment provider now lapse on their own dates.** On upgrade, any such
   `trialing` row whose `trial_ends_at` has passed, and any `active` row whose
