@@ -4,6 +4,15 @@ All notable changes to `glueful/subscriptions` are documented here.
 
 ## [Unreleased]
 
+### Fixed
+- **Rate-limited routes no longer answer 500.** The provider bound `TierResolverInterface` to
+  `EntitlementTierResolver` by autowiring, but the framework `TierResolver` it wraps is not a
+  container service of its own (core binds it only behind `TierResolverInterface`, which this
+  entry replaces), so the container could not build it and every request through rate limiting
+  failed. It is now built by a named factory (`SubscriptionsServiceProvider::makeTierResolver`)
+  from the framework's `TierManager`. Apps that registered `TierResolver` themselves as a
+  workaround can remove that registration.
+
 ## [2.6.0] - 2026-12-03 — Operator-billed periods
 
 **Theme: subscriptions paid outside a provider.** A subscription with no payment provider
