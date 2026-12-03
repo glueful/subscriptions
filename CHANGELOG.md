@@ -4,6 +4,8 @@ All notable changes to `glueful/subscriptions` are documented here.
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-12-03
+
 ### Fixed
 - **Rate-limited routes no longer answer 500.** The provider bound `TierResolverInterface` to
   `EntitlementTierResolver` by autowiring, but the framework `TierResolver` it wraps is not a
