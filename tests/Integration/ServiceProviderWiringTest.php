@@ -5,6 +5,11 @@ declare(strict_types=1);
 namespace Glueful\Extensions\Subscriptions\Tests\Integration;
 
 use Glueful\Bootstrap\ApplicationContext;
+use Glueful\Database\Connection;
+use Glueful\Container\Definition\ValueDefinition;
+use Glueful\Container\Container;
+use Glueful\Api\RateLimiting\TierManager;
+use Glueful\Api\RateLimiting\Contracts\TierResolverInterface;
 use Glueful\Container\Autowire\AutowireDefinition;
 use Glueful\Container\Definition\FactoryDefinition;
 use Glueful\Container\Loader\DefaultServicesLoader;
@@ -67,8 +72,35 @@ final class ServiceProviderWiringTest extends SubscriptionsTestCase
 
         $tier = $services[\Glueful\Api\RateLimiting\Contracts\TierResolverInterface::class] ?? null;
         self::assertIsArray($tier);
-        self::assertSame(EntitlementTierResolver::class, $tier['class']);
+        self::assertSame([SubscriptionsServiceProvider::class, 'makeTierResolver'], $tier['factory']);
         self::assertTrue($tier['shared']);
+    }
+
+    /**
+     * Regression: the tier resolver used to be autowired, and its wrapped framework TierResolver
+     * is not a container service of its own, so resolving it threw and every rate-limited route
+     * answered 500. Resolve it through a real container built from the production definitions,
+     * with only what core provides (context, database, TierManager).
+     */
+    public function testTheTierResolverResolvesFromARealContainer(): void
+    {
+        $definitions = (new DefaultServicesLoader())->load(
+            SubscriptionsServiceProvider::services(),
+            SubscriptionsServiceProvider::class,
+            prod: true
+        );
+        $container = new Container($definitions + [
+            ApplicationContext::class => new ValueDefinition(ApplicationContext::class, $this->appContext()),
+            Connection::class => new ValueDefinition(Connection::class, $this->connection()),
+            'database' => new ValueDefinition('database', $this->connection()),
+            TierManager::class => new ValueDefinition(TierManager::class, new TierManager([])),
+        ]);
+
+        $resolver = $container->get(TierResolverInterface::class);
+
+        self::assertInstanceOf(EntitlementTierResolver::class, $resolver);
+        // No tenant in context: it delegates to the framework resolver's default tier.
+        self::assertSame('anonymous', $resolver->resolve(Request::create('/')));
     }
 
     public function testServicesBindReposResolversServiceAndBridge(): void

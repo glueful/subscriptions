@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Glueful\Extensions\Subscriptions;
 
+use Glueful\Api\RateLimiting\Contracts\TierResolverInterface;
+use Glueful\Api\RateLimiting\TierManager;
+use Glueful\Api\RateLimiting\TierResolver;
 use Glueful\Bootstrap\ApplicationContext;
+use Glueful\Entitlements\Contracts\EntitlementCheckerInterface;
 use Glueful\Cache\CacheStore;
 use Glueful\Extensions\Contracts\Tenancy\TenantTableRegistry;
 use Glueful\Extensions\ServiceProvider;
@@ -122,15 +126,17 @@ final class SubscriptionsServiceProvider extends ServiceProvider
     public static function serviceDefinitionsForMode(string $mode, bool $payviaRuntimePresent): array
     {
         $defs = [
-            \Glueful\Entitlements\Contracts\EntitlementCheckerInterface::class => [
+            EntitlementCheckerInterface::class => [
                 'class' => DefaultEntitlementChecker::class,
                 'shared' => true,
                 'autowire' => true,
             ],
-            \Glueful\Api\RateLimiting\Contracts\TierResolverInterface::class => [
-                'class' => EntitlementTierResolver::class,
+            // A factory, not autowiring: the wrapped framework TierResolver is not a container
+            // service of its own (core binds it only behind TierResolverInterface, which this
+            // entry replaces), so autowiring it failed and every rate-limited route 500'd.
+            TierResolverInterface::class => [
+                'factory' => [self::class, 'makeTierResolver'],
                 'shared' => true,
-                'autowire' => true,
             ],
             // Config-driven -- built from the resolved context, hence a factory.
             PlanCatalog::class => [
@@ -394,6 +400,15 @@ final class SubscriptionsServiceProvider extends ServiceProvider
     public static function shouldRegisterEventBusFallback(string $mode): bool
     {
         return $mode === StrictLaneRegistration::BUS;
+    }
+
+    public static function makeTierResolver(ContainerInterface $c): TierResolverInterface
+    {
+        return new EntitlementTierResolver(
+            $c->get(EntitlementCheckerInterface::class),
+            $c->get(ApplicationContext::class),
+            new TierResolver($c->get(TierManager::class)),
+        );
     }
 
     public static function makePlanCatalog(ContainerInterface $c): PlanCatalog

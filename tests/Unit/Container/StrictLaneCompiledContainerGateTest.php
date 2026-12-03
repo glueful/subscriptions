@@ -135,8 +135,8 @@ final class StrictLaneCompiledContainerGateTest extends TestCase
             }
 
             // Step B -- the REAL runtime container. Resolve every id we can;
-            // some (e.g. TierResolverInterface's framework-core `TierResolver`
-            // dependency) are legitimately unresolvable in this isolated,
+            // some (e.g. those needing the framework's TierManager or cache)
+            // are legitimately unresolvable in this isolated,
             // subscriptions-only map and are expected to throw -- this loop
             // only cares about exercising real autowire reflection, not full
             // functional resolution.
@@ -159,7 +159,7 @@ final class StrictLaneCompiledContainerGateTest extends TestCase
                     $container->get($id);
                 } catch (\Throwable) {
                     // Expected for ids needing infra this isolated map doesn't provide
-                    // (e.g. the framework-core TierResolver, CacheStore).
+                    // (e.g. the framework's TierManager, CacheStore).
                 }
             }
         } finally {

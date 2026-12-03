@@ -41,7 +41,9 @@ final class SubscriptionsSchemaVerifier implements StructuralVerifierInterface
     {
         return match ($migrationBasename) {
             '001_CreateSubscriptionsTable.php' => $this->tablesWithColumns($db, [
-                'subscriptions' => ['uuid', 'tenant_uuid', 'plan_key', 'provider_gateway', 'provider_subscription_id', 'status'],
+                'subscriptions' => [
+                    'uuid', 'tenant_uuid', 'plan_key', 'provider_gateway', 'provider_subscription_id', 'status',
+                ],
             ]),
             '002_CreateSubscriptionOverridesTable.php' => $this->tablesWithColumns($db, [
                 'subscription_overrides' => ['uuid', 'tenant_uuid', 'entitlement', 'reason'],
@@ -58,7 +60,9 @@ final class SubscriptionsSchemaVerifier implements StructuralVerifierInterface
             '006_SubjectModel.php' => $this->tablesWithColumns($db, [
                 'subscriptions' => ['subject_type', 'subject_uuid', 'plan_uuid'],
                 'subscription_overrides' => ['subject_type'],
-                'subscription_provider_event_receipts' => ['uuid', 'provider_gateway', 'event_type', 'candidate_subject_type'],
+                'subscription_provider_event_receipts' => [
+                    'uuid', 'provider_gateway', 'event_type', 'candidate_subject_type',
+                ],
             ]),
             '007_CheckoutReservations.php' => $this->tablesWithColumns($db, [
                 'subscriptions' => ['checkout_origination_uuid'],
