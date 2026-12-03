@@ -110,7 +110,7 @@ final class MemberEntitlementResolver
         $resolved = $this->cache->remember(
             $cacheKey,
             fn (): array => $this->resolveFresh($context, $subscription, $overrides),
-            $this->cacheTtl
+            $this->ttlFor($subscription)
         );
 
         return is_array($resolved) ? $resolved : $this->resolveFresh($context, $subscription, $overrides);
@@ -189,6 +189,23 @@ final class MemberEntitlementResolver
         ]);
     }
 
+    /**
+     * The configured TTL, capped so the entry expires when the row's plan can next change
+     * (a trial or period lapsing, a grace window closing). The key cannot see time pass.
+     *
+     * @param array<string,mixed>|null $subscription
+     */
+    private function ttlFor(?array $subscription): int
+    {
+        $now = new \DateTimeImmutable('now');
+        $next = $this->planResolver->nextChangeAt($subscription, $now);
+        if ($next === null) {
+            return $this->cacheTtl;
+        }
+
+        return max(1, min($this->cacheTtl, $next->getTimestamp() - $now->getTimestamp()));
+    }
+
     /** @param array<string,mixed>|null $subscription */
     private function subscriptionSignature(?array $subscription): string
     {
@@ -200,6 +217,13 @@ final class MemberEntitlementResolver
             'status' => $subscription['status'] ?? null,
             'plan_key' => $subscription['plan_key'] ?? null,
             'grace_ends_at' => $subscription['grace_ends_at'] ?? null,
+            // Operator-billed periods (2.6): the dates an unbilled row lapses on, and what
+            // decides whether it is unbilled or cancels at period end. Recording a payment
+            // moves current_period_end, so it must miss a map cached while lapsed.
+            'trial_ends_at' => $subscription['trial_ends_at'] ?? null,
+            'current_period_end' => $subscription['current_period_end'] ?? null,
+            'provider_subscription_id' => $subscription['provider_subscription_id'] ?? null,
+            'metadata' => $subscription['metadata'] ?? null,
         ]);
     }
 

@@ -277,6 +277,88 @@ final class SubscriptionService
     }
 
     /**
+     * Record a payment the operator took (bank transfer, mobile money, an invoice, cash):
+     * the subscription is `active` until `$until`, optionally on another plan.
+     *
+     * For operator-billed subscriptions only -- those with no provider subscription behind
+     * them, which lapse on their own dates (see EffectivePlanResolver). Any status but a
+     * pending checkout (`incomplete`) becomes `active`: a trial converts, a past-due or
+     * lapsed period renews, a canceled subscription is reactivated. The grace window, a
+     * cancel-at-period-end flag and `canceled_at` are cleared. `$until` replaces the
+     * period end, so a correction may move it earlier, but never into the past.
+     *
+     * Commits with a `period_extended` event (source `manual`) recording the status and
+     * plan before and after, and both period ends.
+     *
+     * @return array<string,mixed>
+     * @throws \InvalidArgumentException when `$until` is not in the future, or the plan is not assignable
+     * @throws SubscriptionConflictException when a payment provider manages the row, or a checkout is pending
+     * @throws \RuntimeException when the subject has no subscription (start one with startFor())
+     */
+    public function extendPeriodFor(Subject $subject, \DateTimeInterface $until, ?string $planUuid = null): array
+    {
+        $this->assertValidSubject($subject);
+        $until = \DateTimeImmutable::createFromInterface($until);
+        if ($until <= new \DateTimeImmutable('now')) {
+            throw new \InvalidArgumentException('The new period end must be in the future.');
+        }
+        $plan = $planUuid === null ? null : $this->requireAssignablePlan($subject, $planUuid);
+
+        return TenantIntegration::runAsTenantOr(
+            $this->context,
+            $subject->tenantUuid,
+            function () use ($subject, $until, $planUuid, $plan): array {
+                db($this->context)->transaction(function () use ($subject, $until, $planUuid, $plan): void {
+                    $current = $this->requireCurrentFor($subject, forUpdate: true);
+                    if ($this->stringOrNull($current['provider_subscription_id'] ?? null) !== null) {
+                        throw SubscriptionConflictException::providerManaged($subject);
+                    }
+                    $fromStatus = (string) ($current['status'] ?? '');
+                    if ($fromStatus === 'incomplete') {
+                        throw SubscriptionConflictException::checkoutPending($subject);
+                    }
+
+                    $metadata = $this->decodeMetadata($current['metadata'] ?? null);
+                    unset($metadata['cancel_at_period_end']);
+
+                    $fromPlan = (string) ($current['plan_key'] ?? '');
+                    $toPlan = $fromPlan;
+                    $changes = [
+                        'status' => 'active',
+                        'current_period_end' => $this->formatForDb($until),
+                        'grace_ends_at' => null,
+                        'canceled_at' => null,
+                        'metadata' => $metadata === [] ? null : $metadata,
+                    ];
+                    if ($plan !== null) {
+                        $toPlan = (string) ($plan['plan_key'] ?? '');
+                        $changes['plan_uuid'] = $planUuid;
+                        $changes['plan_key'] = $toPlan;
+                        $changes['provider_price_id'] = $this->stringOrNull($plan['provider_price_id'] ?? null);
+                    }
+
+                    $this->subscriptions->updateBySubject($this->context, $subject, $changes);
+
+                    $this->appendEvent($subject, [
+                        'type' => 'period_extended',
+                        'from_status' => $fromStatus,
+                        'to_status' => 'active',
+                        'source' => 'manual',
+                        'data' => [
+                            'from_period_end' => $current['current_period_end'] ?? null,
+                            'to_period_end' => $changes['current_period_end'],
+                            'from_plan' => $fromPlan,
+                            'to_plan' => $toPlan,
+                        ],
+                    ]);
+                });
+
+                return $this->requireCurrentFor($subject);
+            }
+        );
+    }
+
+    /**
      * Pull authoritative provider state and re-derive local status (S8).
      *
      * The provider is a SOFT dependency: with no puller injected this is a
@@ -517,6 +599,19 @@ final class SubscriptionService
     public function cancel(string $tenantUuid, bool $atPeriodEnd = true): array
     {
         return $this->cancelFor(Subject::tenant($tenantUuid), $atPeriodEnd);
+    }
+
+    /**
+     * @return array<string,mixed>
+     * @see extendPeriodFor()
+     */
+    public function extendPeriod(string $tenantUuid, \DateTimeInterface $until, ?string $planKey = null): array
+    {
+        return $this->extendPeriodFor(
+            Subject::tenant($tenantUuid),
+            $until,
+            $planKey === null ? null : $this->platformPlanUuid($planKey)
+        );
     }
 
     /** @return array<string,mixed>|null */

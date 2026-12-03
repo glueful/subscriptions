@@ -4,6 +4,60 @@ All notable changes to `glueful/subscriptions` are documented here.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-03 — Operator-billed periods
+
+**Theme: subscriptions paid outside a provider.** A subscription with no payment provider
+behind it now lapses on its own dates, and the operator records a payment with
+`extendPeriodFor()`. The managed plan API can be switched off.
+
+### Upgrade notes
+- **Subscriptions with no payment provider now lapse on their own dates.** On upgrade, any such
+  `trialing` row whose `trial_ends_at` has passed, and any `active` row whose
+  `current_period_end` is more than `grace_days` in the past, resolves to the default plan
+  straight away. Before upgrading, find these rows (`provider_subscription_id` empty) and
+  extend or clear their dates. Alternatively, set `SUBSCRIPTIONS_LAPSE_UNBILLED_PERIODS=false`
+  to keep the old behaviour while you do. Rows without the date, and provider-backed rows, are
+  unaffected.
+- `EffectivePlanResolver` now takes `(bool $lapseUnbilled = true, int $graceDays = 3)` and is
+  built by `SubscriptionsServiceProvider::makeEffectivePlanResolver()`. Code that constructs it
+  directly gets the new behaviour with the default 3-day grace.
+
+### Added
+- **Operator-billed periods.** A subscription with no provider subscription behind it
+  (`provider_subscription_id` empty) lapses on its stored dates:
+  - `trialing` resolves to the default plan once `trial_ends_at` passes;
+  - `active` acts as past due once `current_period_end` passes, keeps its plan for
+    `grace_days`, then resolves to the default plan, or straight away if it was set to cancel
+    at period end.
+
+  This is worked out when entitlements are read, so the stored status doesn't change and no
+  scheduled job is needed. A row without the date never lapses, and provider-backed rows are
+  unchanged. `subscriptions.lapse_unbilled_periods` (`SUBSCRIPTIONS_LAPSE_UNBILLED_PERIODS`,
+  default `true`) turns it off.
+- **`SubscriptionService::extendPeriodFor(Subject, DateTimeInterface $until, ?string $planUuid)`**
+  (tenant facade `extendPeriod($tenantUuid, $until, ?$planKey)`) records a payment the operator
+  took. The subscription becomes `active` until `$until`, optionally on another plan, with a
+  `period_extended` event (source `manual`). A trial converts, a lapsed or past-due period
+  renews, and a canceled subscription is reactivated. The grace window, `canceled_at` and the
+  cancel-at-period-end flag are cleared. It refuses a past `$until`, a provider-managed
+  subscription, and a pending checkout, using the new
+  `SubscriptionConflictException::providerManaged()` / `::checkoutPending()`.
+- **`subscriptions.routes.plans` (`SUBSCRIPTIONS_PLAN_ROUTES_ENABLED`, default `true`) switches
+  off the managed plan API** (`/subscriptions/plans*`) for applications that manage plans
+  another way. Switched off, the routes are not registered (`404`).
+  `SubscriptionsServiceProvider::ROUTE_SWITCHES` lists it.
+
+### Changed
+- **Entitlement cache entries expire when the plan can next change.** The TTL is capped at the
+  next trial end, period end plus grace, `grace_ends_at` or `non_renewing` period end. Before,
+  a `past_due` or `non_renewing` subscription could keep its cached plan for up to the TTL
+  (300s) after its date passed. The cache key also covers the dates, the provider link and the
+  cancel flag, so recording a payment always misses a map cached while the subscription was
+  lapsed.
+- **Requires glueful/framework 1.96 or later**, for its route switches
+  (`declareRouteSwitch()` / `whenEnabled()`): the switch's value is part of the cached route
+  table's signature, so a change in config or `.env` takes effect under the route cache.
+
 ## [2.5.0] - 2026-12-03 — Row locks
 
 ### Fixed

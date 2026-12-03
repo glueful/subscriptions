@@ -125,4 +125,140 @@ final class EffectivePlanResolverTest extends TestCase
 
         self::assertSame('free', $this->resolver->resolve($sub, 'free', $this->now));
     }
+
+    // ---------------------------------------------------------------
+    // Operator-billed periods (2.6): no provider subscription behind the row
+    // ---------------------------------------------------------------
+
+    public function testUnbilledTrialKeepsThePlanUntilTrialEndsAt(): void
+    {
+        $sub = $this->sub(['status' => 'trialing', 'trial_ends_at' => '2026-06-10 12:00:01']);
+
+        self::assertSame('pro', $this->resolver->resolve($sub, 'free', $this->now));
+    }
+
+    public function testUnbilledTrialDropsToTheDefaultPlanOnceTrialEndsAtPasses(): void
+    {
+        $sub = $this->sub(['status' => 'trialing', 'trial_ends_at' => '2026-06-10 12:00:00']);
+
+        self::assertSame('free', $this->resolver->resolve($sub, 'free', $this->now));
+    }
+
+    public function testUndatedTrialNeverLapses(): void
+    {
+        $sub = $this->sub(['status' => 'trialing', 'trial_ends_at' => null]);
+
+        self::assertSame('pro', $this->resolver->resolve($sub, 'free', $this->now));
+    }
+
+    public function testProviderBackedTrialIsLeftToItsProvider(): void
+    {
+        $sub = $this->sub([
+            'status' => 'trialing',
+            'trial_ends_at' => '2026-05-01 00:00:00',
+            'provider_subscription_id' => 'SUB_123',
+        ]);
+
+        self::assertSame('pro', $this->resolver->resolve($sub, 'free', $this->now));
+    }
+
+    public function testUnbilledActivePeriodActsAsPastDueForGraceDays(): void
+    {
+        // Period ended 2 days ago; grace_days 3 -> still entitled.
+        $sub = $this->sub(['current_period_end' => '2026-06-08 12:00:00']);
+
+        self::assertSame('pro', $this->resolver->resolve($sub, 'free', $this->now));
+    }
+
+    public function testUnbilledActivePeriodDropsToTheDefaultPlanAfterGrace(): void
+    {
+        // Period ended exactly grace_days (3) ago.
+        $sub = $this->sub(['current_period_end' => '2026-06-07 12:00:00']);
+
+        self::assertSame('free', $this->resolver->resolve($sub, 'free', $this->now));
+    }
+
+    public function testZeroGraceDropsTheMomentThePeriodEnds(): void
+    {
+        $resolver = new EffectivePlanResolver(lapseUnbilled: true, graceDays: 0);
+        $sub = $this->sub(['current_period_end' => '2026-06-10 11:59:59']);
+
+        self::assertSame('free', $resolver->resolve($sub, 'free', $this->now));
+    }
+
+    public function testCancelAtPeriodEndGetsNoGrace(): void
+    {
+        $sub = $this->sub([
+            'current_period_end' => '2026-06-10 11:00:00',
+            'metadata' => json_encode(['cancel_at_period_end' => true], JSON_THROW_ON_ERROR),
+        ]);
+
+        self::assertSame('free', $this->resolver->resolve($sub, 'free', $this->now));
+    }
+
+    public function testUndatedActiveNeverLapses(): void
+    {
+        $sub = $this->sub(['current_period_end' => null]);
+
+        self::assertSame('pro', $this->resolver->resolve($sub, 'free', $this->now));
+    }
+
+    public function testProviderBackedActiveIsLeftToItsProvider(): void
+    {
+        $sub = $this->sub(['current_period_end' => '2026-01-01 00:00:00', 'provider_subscription_id' => 'SUB_123']);
+
+        self::assertSame('pro', $this->resolver->resolve($sub, 'free', $this->now));
+    }
+
+    public function testLapsingOffKeepsThePre26Behaviour(): void
+    {
+        $resolver = new EffectivePlanResolver(lapseUnbilled: false);
+
+        self::assertSame('pro', $resolver->resolve(
+            $this->sub(['status' => 'trialing', 'trial_ends_at' => '2026-01-01 00:00:00']),
+            'free',
+            $this->now
+        ));
+        self::assertSame('pro', $resolver->resolve(
+            $this->sub(['current_period_end' => '2026-01-01 00:00:00']),
+            'free',
+            $this->now
+        ));
+        self::assertNull(
+            $resolver->nextChangeAt($this->sub(['current_period_end' => '2026-07-01 00:00:00']), $this->now)
+        );
+    }
+
+    public function testNextChangeAtIsWhenTheResolvedPlanCanNextChange(): void
+    {
+        self::assertEquals(
+            new \DateTimeImmutable('2026-06-20 00:00:00'),
+            $this->resolver->nextChangeAt(
+                $this->sub(['status' => 'trialing', 'trial_ends_at' => '2026-06-20 00:00:00']),
+                $this->now
+            )
+        );
+        // Active: the period end plus grace_days.
+        self::assertEquals(
+            new \DateTimeImmutable('2026-06-23 00:00:00'),
+            $this->resolver->nextChangeAt($this->sub(['current_period_end' => '2026-06-20 00:00:00']), $this->now)
+        );
+        self::assertEquals(
+            new \DateTimeImmutable('2026-06-11 00:00:00'),
+            $this->resolver->nextChangeAt(
+                $this->sub(['status' => 'past_due', 'grace_ends_at' => '2026-06-11 00:00:00']),
+                $this->now
+            )
+        );
+        // Nothing left to change: provider-backed, undated, or already lapsed.
+        self::assertNull($this->resolver->nextChangeAt(
+            $this->sub(['current_period_end' => '2026-06-20 00:00:00', 'provider_subscription_id' => 'SUB_1']),
+            $this->now
+        ));
+        self::assertNull($this->resolver->nextChangeAt($this->sub(), $this->now));
+        self::assertNull(
+            $this->resolver->nextChangeAt($this->sub(['current_period_end' => '2026-06-01 00:00:00']), $this->now)
+        );
+        self::assertNull($this->resolver->nextChangeAt(null, $this->now));
+    }
 }

@@ -28,9 +28,10 @@ config. If you skip it, the resolver logs an explicit
 `subscriptions.default_plan_unresolvable` error naming the unresolvable
 `default_plan` and this command.
 
-Requires `glueful/framework ^1.95.0`. (The `Glueful\Entitlements` seam shipped in
-1.54.0, schema-manifest participation in 1.79.0, and the query builder's row locks,
-which serialise concurrent writers of a subscription row, in 1.95.0.)
+Requires `glueful/framework ^1.96.0`. (The `Glueful\Entitlements` seam shipped in
+1.54.0, schema-manifest participation in 1.79.0, the query builder's row locks,
+which serialise concurrent writers of a subscription row, in 1.95.0, and route
+switches in 1.96.0.)
 
 ## Two product layers
 
@@ -141,7 +142,9 @@ entitlement map is built:
 | ----------------------------------------- | -------------------- |
 | none                                      | `default_plan`       |
 | `active`                                  | the subscription's   |
+| `active`, operator-billed, `current_period_end` + `grace_days` passed | `default_plan` |
 | `trialing`                                | the trialed plan's   |
+| `trialing`, operator-billed, `trial_ends_at` passed | `default_plan` |
 | `past_due`, `grace_ends_at` in the future | the subscription's   |
 | `past_due`, grace passed or absent        | `default_plan`       |
 | `incomplete`                              | `default_plan`       |
@@ -154,6 +157,28 @@ entitlement map is built:
 `subscription.updated` projection or reconcile drift) and resolves to the
 default plan: a paused tenant is treated as not entitled to paid features until
 the provider resumes the subscription.
+
+### Operator-billed periods (since 2.6)
+
+A subscription with no payment provider behind it (`provider_subscription_id`
+empty) has nothing that would ever move its status. That covers a free plan, a
+trial, a comp, or a plan the operator bills by bank transfer, mobile money or
+invoice. Since 2.6 its own dates decide:
+
+- `trialing` keeps the plan until `trial_ends_at`, then resolves to `default_plan`.
+- `active` keeps the plan until `current_period_end`, then acts as past due for
+  `grace_days` more days, then resolves to `default_plan`. A subscription flagged
+  to cancel at period end (`cancel($tenant)`) gets no grace.
+- A row without the date never lapses: an open-ended trial or a comp stays as it is.
+
+This is worked out when entitlements are read. The stored status doesn't change
+and there is no job to schedule. Cached entitlement maps expire at the next such
+date. A provider-backed subscription is unaffected, because its provider's
+webhooks move the status. Record the operator's payment with
+[`extendPeriodFor()`](#recording-an-operator-payment).
+
+`lapse_unbilled_periods` (`SUBSCRIPTIONS_LAPSE_UNBILLED_PERIODS`, default `true`)
+set to `false` keeps the pre-2.6 behaviour, where these rows never lapse.
 
 `non_renewing` (since 2.2, design spec §3.7/§4.3) is a genuine
 **boundary-entitling** state, not a terminal one: Paystack's `stop_renewal`
@@ -248,6 +273,7 @@ return [
     ],
     'rate_tiers' => ['enterprise', 'pro'], // highest-first (rate-limit bridge)
     'grace_days' => 3,                     // dunning grace before downgrade
+    'lapse_unbilled_periods' => true,      // operator-billed periods lapse on their dates (2.6)
     'cache' => ['enabled' => true, 'ttl' => 300],
     'permissive_middleware' => false,
     'reconcile' => ['schedule_enabled' => false],
@@ -353,9 +379,32 @@ $service->reconcile($tenantUuid);        // pull provider truth, when a provider
 ```
 
 Every transition appends a `subscription_events` row (`created`,
-`plan_changed`, `canceled`, `reconciled`, or provider event types) with
-`from_status` / `to_status` / `source` (`manual`, `provider_event`,
+`plan_changed`, `canceled`, `period_extended`, `reconciled`, or provider event
+types) with `from_status` / `to_status` / `source` (`manual`, `provider_event`,
 `reconcile`).
+
+### Recording an operator payment
+
+When the operator takes the payment themselves, record the period it pays for:
+
+```php
+use Glueful\Extensions\Subscriptions\Subject;
+
+$service->extendPeriodFor(Subject::tenant($tenantUuid), new \DateTimeImmutable('2026-08-01'));
+$service->extendPeriodFor($subject, $until, $planUuid); // and move to another plan
+$service->extendPeriod($tenantUuid, $until, 'pro');      // tenant facade, by plan key
+```
+
+The subscription becomes `active` until `$until`. A trial converts, a past-due
+or lapsed period renews, and a canceled subscription is reactivated. The grace
+window, `canceled_at` and the cancel-at-period-end flag are cleared. `$until`
+replaces the period end and must be in the future. A `period_extended` event
+records the status and plan before and after, and both period ends.
+
+It refuses with `SubscriptionConflictException` when a payment provider manages
+the subscription (its periods follow the provider) or a checkout is pending
+(`incomplete`). With no subscription yet, start one with
+`startFor(..., ['current_period_end' => ...])`.
 
 ## Checkout reservations (self-serve checkout seam)
 
@@ -685,6 +734,12 @@ POST   /subscriptions/plans/{key}/archive
 `{key}` accepts lowercase letters, numbers, dot, underscore, and hyphen. The
 reserved key `import-config` is rejected for plans so the collection import
 route cannot collide with a plan key.
+
+Since 2.6, an application that manages plans another way can drop these routes
+with `SUBSCRIPTIONS_PLAN_ROUTES_ENABLED=false` (`subscriptions.routes.plans`,
+default `true`). They are then not registered, so requests get a `404`. It is a
+framework route switch (glueful/framework 1.96+), so the change takes effect even
+with a cached route table.
 
 Since 2.4, a plan may carry a display price: `price_amount` (an integer in the
 currency's minor units, so `1900` is 19.00), `price_currency` (an ISO 4217 code,

@@ -64,7 +64,7 @@ final class EntitlementResolver
         $resolved = $this->cache->remember(
             $cacheKey,
             fn (): array => $this->resolveFresh($context, $subscription, $overrides),
-            $this->cacheTtl
+            $this->ttlFor($subscription)
         );
 
         return is_array($resolved) ? $resolved : $this->resolveFresh($context, $subscription, $overrides);
@@ -190,10 +190,28 @@ final class EntitlementResolver
     }
 
     /**
+     * The configured TTL, capped so the entry expires when the row's plan can next change
+     * (a trial or period lapsing, a grace window closing). The key cannot see time pass.
+     *
+     * @param array<string,mixed>|null $subscription
+     */
+    private function ttlFor(?array $subscription): int
+    {
+        $now = new \DateTimeImmutable('now');
+        $next = $this->planResolver->nextChangeAt($subscription, $now);
+        if ($next === null) {
+            return $this->cacheTtl;
+        }
+
+        return max(1, min($this->cacheTtl, $next->getTimestamp() - $now->getTimestamp()));
+    }
+
+    /**
      * Stable signature of the subscription fields EffectivePlanResolver reads, so
      * the key differs the moment a downgrade/cancel changes the resolved plan --
-     * independent of updated_at. Mirrors the resolver's inputs exactly: status,
-     * plan_key, and grace_ends_at (consulted only for past_due grace).
+     * independent of updated_at. Mirrors EffectivePlanResolver's inputs exactly:
+     * status, plan_key, grace_ends_at, and the period/trial dates, provider link and
+     * cancel flag that decide when an operator-billed row lapses.
      *
      * @param array<string,mixed>|null $subscription
      */
@@ -207,6 +225,13 @@ final class EntitlementResolver
             'status' => $subscription['status'] ?? null,
             'plan_key' => $subscription['plan_key'] ?? null,
             'grace_ends_at' => $subscription['grace_ends_at'] ?? null,
+            // Operator-billed periods (2.6): the dates an unbilled row lapses on, and what
+            // decides whether it is unbilled or cancels at period end. Recording a payment
+            // moves current_period_end, so it must miss a map cached while lapsed.
+            'trial_ends_at' => $subscription['trial_ends_at'] ?? null,
+            'current_period_end' => $subscription['current_period_end'] ?? null,
+            'provider_subscription_id' => $subscription['provider_subscription_id'] ?? null,
+            'metadata' => $subscription['metadata'] ?? null,
         ]);
     }
 
