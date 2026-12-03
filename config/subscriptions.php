@@ -56,6 +56,13 @@ return [
     // happens to carry such a key.
     'rate_tiers' => ['enterprise', 'pro'],
     'grace_days' => 3,
+    // Operator-billed periods: a subscription with no payment provider behind it (no
+    // provider_subscription_id) lapses on its own dates. `trialing` falls to the default
+    // plan once trial_ends_at passes; `active` acts as past due once current_period_end
+    // passes, keeps its plan for grace_days, then falls to the default plan. Record the
+    // operator's next payment with SubscriptionService::extendPeriodFor(). False keeps the
+    // pre-2.6 behaviour: such rows never lapse.
+    'lapse_unbilled_periods' => (bool) env('SUBSCRIPTIONS_LAPSE_UNBILLED_PERIODS', true),
     'cache' => [
         'enabled' => true,
         'ttl' => 300,
@@ -67,6 +74,12 @@ return [
     // resolved; setting this to true lets the request through instead, for
     // both gates alike.
     'permissive_middleware' => false,
+    // Route switches (framework route switches: a change in config or .env also rebuilds a
+    // cached route table). Off, the routes are not registered (404).
+    'routes' => [
+        // The managed plan API, /subscriptions/plans*
+        'plans' => (bool) env('SUBSCRIPTIONS_PLAN_ROUTES_ENABLED', true),
+    ],
     'reconcile' => [
         'schedule_enabled' => false,
     ],

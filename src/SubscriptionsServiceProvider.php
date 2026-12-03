@@ -176,10 +176,10 @@ final class SubscriptionsServiceProvider extends ServiceProvider
                 'shared' => true,
                 'autowire' => true,
             ],
+            // Reads subscriptions.lapse_unbilled_periods + grace_days (operator-billed periods).
             EffectivePlanResolver::class => [
-                'class' => EffectivePlanResolver::class,
+                'factory' => [self::class, 'makeEffectivePlanResolver'],
                 'shared' => true,
-                'autowire' => true,
             ],
             // Reads subscriptions.cache config; CacheStore is OPTIONAL (B3) --
             // a zero-infra install resolves uncached.
@@ -401,6 +401,16 @@ final class SubscriptionsServiceProvider extends ServiceProvider
         return PlanCatalog::fromContext($c->get(ApplicationContext::class));
     }
 
+    public static function makeEffectivePlanResolver(ContainerInterface $c): EffectivePlanResolver
+    {
+        $context = $c->get(ApplicationContext::class);
+
+        return new EffectivePlanResolver(
+            (bool) config($context, 'subscriptions.lapse_unbilled_periods', true),
+            $c->get(PlanCatalog::class)->graceDays(),
+        );
+    }
+
     public static function makeEntitlementResolver(ContainerInterface $c): EntitlementResolver
     {
         $context = $c->get(ApplicationContext::class);
@@ -492,9 +502,22 @@ final class SubscriptionsServiceProvider extends ServiceProvider
         return 'Tenant subscriptions and entitlement resolution for Glueful SaaS apps.';
     }
 
+    /**
+     * The route switches routes.php registers behind: `config key => default`, matching
+     * config/subscriptions.php.
+     *
+     * @var array<string, bool>
+     */
+    public const ROUTE_SWITCHES = [
+        'subscriptions.routes.plans' => true,
+    ];
+
     public function register(ApplicationContext $context): void
     {
         $this->mergeConfig('subscriptions', require __DIR__ . '/../config/subscriptions.php');
+        foreach (self::ROUTE_SWITCHES as $key => $default) {
+            $this->declareRouteSwitch($key, $default);
+        }
     }
 
     public function boot(ApplicationContext $context): void
